@@ -118,7 +118,8 @@ the heat pump answers those at least about 45 ms later. Unacknowledged writes ar
 retried twice, and a request without a bus window is dropped after 30 s.
 
 The firmware rejects values outside the ranges above. A switch cannot turn on
-while the other program runs, or within 60 s after it was turned off. Turning off
+while the other program runs, has a request under way or has an unknown state,
+or within 60 s after it was turned off. Turning off
 is always allowed. A reboot sends nothing. See
 `doc/capture-analyse-2026-11-01-schreibtest.md`.
 

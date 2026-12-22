@@ -8,7 +8,7 @@ esphome:
   min_version: 2026.9.0
   project:
     name: local.comfortzone_ex
-    version: "0.6.1"
+    version: "0.6.2"
 
 esp32:
   board: esp32-s3-devkitc-1

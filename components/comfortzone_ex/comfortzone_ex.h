@@ -181,6 +181,8 @@ class ComfortzoneExComponent : public Component, public uart::UARTDevice {
   static constexpr uint32_t TX_QUEUE_TIMEOUT_MS = 30000;
   static constexpr uint32_t TX_MAX_LOOP_AGE_US = 6000;
   static constexpr uint32_t SWITCH_ON_LOCKOUT_MS = 60000;
+  // Longer than the queue timeout plus all attempts and one read cycle.
+  static constexpr uint32_t SWITCH_ON_PENDING_MS = 40000;
   static constexpr int16_t SETPOINT_UNKNOWN = INT16_MIN;
   static constexpr int8_t SWITCH_UNKNOWN = -1;
 
@@ -221,6 +223,7 @@ class ComfortzoneExComponent : public Component, public uart::UARTDevice {
   static const char *fan_speed_name_(uint8_t value);
 
   void queue_write_(TxSlot slot, uint8_t reg0, uint8_t reg1, uint8_t reg2, const uint8_t *value, size_t size);
+  bool hot_water_program_blocks_(TxSlot slot) const;
   void handle_tx_on_frame_();
   bool in_tx_window_() const;
   void transmit_next_();
@@ -252,6 +255,7 @@ class ComfortzoneExComponent : public Component, public uart::UARTDevice {
   uint32_t tx_sent_ms_{0};
   uint32_t last_loop_end_us_{0};
   uint32_t switch_off_ms_[TX_SLOT_COUNT]{};
+  uint32_t switch_on_ms_[TX_SLOT_COUNT]{};
   HighFrequencyLoopRequester high_frequency_;
 
   uint8_t published_fan_speed_{0};

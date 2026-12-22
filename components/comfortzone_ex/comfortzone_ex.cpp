@@ -166,14 +166,17 @@ void ComfortzoneExComponent::request_switch(TxSlot slot, bool on) {
   const bool extra = slot == TX_HOT_WATER_EXTRA;
   const uint32_t now = millis();
   if (on) {
-    const int8_t other = extra ? this->published_legionella_ : this->published_hot_water_extra_;
+    const bool blocked = this->hot_water_program_blocks_(extra ? TX_LEGIONELLA : TX_HOT_WATER_EXTRA);
     const uint32_t off_ms = this->switch_off_ms_[slot];
-    if (other == 1 || (off_ms != 0 && now - off_ms < SWITCH_ON_LOCKOUT_MS)) {
-      ESP_LOGW(TAG, "CZTX rejected: %s", other == 1 ? "other hot water program active" : "switched off too recently");
+    if (blocked || (off_ms != 0 && now - off_ms < SWITCH_ON_LOCKOUT_MS)) {
+      ESP_LOGW(TAG, "CZTX rejected: %s",
+               blocked ? "other hot water program active, pending or unknown" : "switched off too recently");
       this->forget_published_state_(slot);
       return;
     }
+    this->switch_on_ms_[slot] = now == 0 ? 1 : now;
   } else {
+    this->switch_on_ms_[slot] = 0;
     this->switch_off_ms_[slot] = now == 0 ? 1 : now;
   }
 
@@ -184,6 +187,17 @@ void ComfortzoneExComponent::request_switch(TxSlot slot, bool on) {
   const uint8_t bytes[] = {static_cast<uint8_t>(on ? set_bits : static_cast<uint8_t>(~set_bits)),
                            static_cast<uint8_t>(on ? 0x00 : 0xFF)};
   this->queue_write_(slot, prefix, reg, 0x00, bytes, 2);
+}
+
+// The bus shows a program only seconds after its request, so requests under way count as well.
+bool ComfortzoneExComponent::hot_water_program_blocks_(TxSlot slot) const {
+  const int8_t published =
+      slot == TX_HOT_WATER_EXTRA ? this->published_hot_water_extra_ : this->published_legionella_;
+  if (published != 0 || this->tx_requests_[slot].queued ||
+      (this->tx_awaiting_ack_ && this->tx_active_slot_ == slot))
+    return true;
+  const uint32_t on_ms = this->switch_on_ms_[slot];
+  return on_ms != 0 && millis() - on_ms < SWITCH_ON_PENDING_MS;
 }
 
 void ComfortzoneExComponent::queue_write_(TxSlot slot, uint8_t reg0, uint8_t reg1, uint8_t reg2,
@@ -311,9 +325,11 @@ void ComfortzoneExComponent::forget_published_state_(TxSlot slot) {
       break;
     case TX_HOT_WATER_EXTRA:
       this->published_hot_water_extra_ = SWITCH_UNKNOWN;
+      this->switch_on_ms_[slot] = 0;
       break;
     case TX_LEGIONELLA:
       this->published_legionella_ = SWITCH_UNKNOWN;
+      this->switch_on_ms_[slot] = 0;
       break;
     default:
       break;
@@ -324,6 +340,10 @@ void ComfortzoneExComponent::update_write_entities_status_(const uint8_t *payloa
   // 010400 byte 25 bit 0x40: main-screen WW Extra. Byte 18 bit 0x20 is set for both programs.
   const int8_t extra = (payload[25] & 0x40) != 0 ? 1 : 0;
   const int8_t legionella = ((payload[18] & 0x20) != 0 && extra == 0) ? 1 : 0;
+  if (extra == 1)
+    this->switch_on_ms_[TX_HOT_WATER_EXTRA] = 0;
+  if (legionella == 1)
+    this->switch_on_ms_[TX_LEGIONELLA] = 0;
   if (extra != this->published_hot_water_extra_) {
     this->published_hot_water_extra_ = extra;
     if (this->hot_water_extra_switch_ != nullptr)
