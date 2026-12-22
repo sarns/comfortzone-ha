@@ -153,6 +153,15 @@ The compressed and legacy capture formats can both be summarized with:
 python3 tools/analyze_capture.py captures/comfortzone-long.log.gz --samples
 ```
 
+## Check dashboard entities
+
+After changing entities or dashboards, check that every Comfortzone entity used
+by the Home Assistant and Grafana dashboards exists in the firmware:
+
+```text
+python3 tools/check_entities.py
+```
+
 ## Grafana dashboard
 
 Import `grafana/comfortzone-ex-dashboard.json` as a Grafana
