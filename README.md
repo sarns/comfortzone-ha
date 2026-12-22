@@ -2,18 +2,23 @@
 
 This project reads the Comfortzone EX controller bus with a Waveshare
 ESP32-S3-RS485-CAN board and publishes confirmed readings to Home Assistant
-through the ESPHome native API.
+through the ESPHome native API. It can also write fan speed, setpoints and the
+hot-water programs.
 
-The implementation is receive-only. The RS485 transmitter-enable pin is held
-LOW, and the ESPHome UART is configured without a TX pin.
+Writing needs `allow_write: true`. Without it the firmware never transmits and
+the RS485 transmitter-enable pin stays LOW.
+
+Reference project
+https://github.com/qix67/comfortzone_heatpump
 
 ## Hardware and protocol
 
-- RS485 RX: GPIO18, inverted
-- RS485 receiver enable: GPIO21, held LOW
+- RS485 RX: GPIO18, not inverted (bus A/B wired to board A/B)
+- RS485 TX: GPIO17
+- RS485 direction: GPIO21, HIGH only while a frame is sent
 - Serial format: 19200 baud, 8N1
 - Observed register family: `0B 10`
-- Implemented read registers: 9 of 22 recurring groups
+- Implemented read registers: 8 of 22 recurring groups
 
 ## ESPHome installation
 
@@ -46,25 +51,40 @@ LOW, and the ESPHome UART is configured without a TX pin.
 ## Published entities
 
 The component exposes nine named temperatures, room and hot-water targets,
-calculated flow temperature, fan duty percentage, filter time remaining, the
-two flow readings, compressor frequency, four instantaneous power readings,
-three lifetime energy counters, two runtime counters, compressor/heater state,
-and fan speed.
+the active hot-water target, calculated flow temperature, required heating
+power, fan duty percentage, filter time remaining, the two flow readings,
+actual and target compressor frequency, condenser temperature, high and low
+pressure, pressure ratio, expansion-valve position, superheat and target
+superheat, four instantaneous power readings, three lifetime energy counters,
+two runtime counters, compressor/heater/hot-water-boost state, and fan speed.
 
-The heating-flow register is included as a provisional mapping. It currently
-matches the small idle flow shown by the controller and falls to zero during
-hot-water production, but it still needs confirmation during active space
-heating. The hot-water-flow field is already matched to the controller's
-displayed hot-water flow during a hot-water cycle.
+The heat pump has a single flow meter. The controller shows its value as
+heating flow in space-heating mode and as hot-water flow in hot-water mode, and
+0 for the inactive circuit; the component does the same, using the hot-water
+mode bit (`010400` byte 28, bit `0x08`).
 
-The five additional measurements use ESPHome's default change-based state
-handling (`force_update: false`). They are evaluated once per minute, while
-Home Assistant only records a new state when the value changes.
+`Hot Water Boost` is on while either of two functions runs. "WW Extra" from the
+main screen heats to 55 °C. The immediate legionella prevention heats to 65 °C
+and then holds that temperature until "WW Extra Zeit" (180 min) expires. The
+`Active Hot Water Target` entity shows which target applies.
 
-Home Assistant assigned these newly discovered entities the area-prefixed IDs
-`sensor.technikkeller_comfortzone_ex_*`. The Grafana queries use those actual
-InfluxDB measurement names; the older entities retain their original IDs
-without the area prefix.
+All register mappings were confirmed against display photos; see
+`doc/variablen-uebersicht.md` and `doc/capture-analyse-2026-10-30-tests.md`.
+Version 0.4.0 corrected five earlier mappings: compressor frequency (it was
+the setpoint), calculated flow temperature (it was a constant 15 °C setting),
+heating and hot-water flow, and fan speed. Their history before the update is
+not comparable.
+
+The flow measurements and calculated flow temperature use ESPHome's default
+change-based state handling (`force_update: false`). They are evaluated once
+per minute, while Home Assistant only records a new state when the value
+changes.
+
+All entities use the area-prefixed IDs `sensor.technikkeller_comfortzone_ex_*`
+and `binary_sensor.technikkeller_comfortzone_ex_*`. Entities created before
+2026-10-30 were renamed from `*.comfortzone_ex_*` with
+`tools/ha_rename_entities.py`; their earlier InfluxDB history was copied to
+the new measurement names (see `grafana/influx-copy-renamed.influxql`).
 
 Measurements are decoded continuously and published to Home Assistant once per
 minute. Bus connectivity changes are published immediately.
@@ -76,20 +96,31 @@ coverage. Counter diagnostics are disabled by default in Home Assistant.
 `Protocol Coverage` describes the implemented decoder, not current bus health.
 Unknown registers are counted but never published under speculative names.
 
-## Confirm the heating-flow mapping later
+## Controls
 
-When outdoor temperatures are low enough for space heating:
+| Entity | Range | Effect |
+|---|---|---|
+| `Fan Speed Setting` | Low, Normal, High | Fan stage |
+| `Hot Water Target Setting` | 40–55 °C, step 0.5 | Hot-water setting |
+| `Room Setpoint Setting` | 18–25 °C, step 0.5 | Heating reference temperature |
+| `Hot Water Extra` | on/off | "WW Extra" from the main screen, 55 °C |
+| `Legionella Prevention` | on/off | Immediate legionella prevention, 65 °C |
 
-1. Leave the ESP32 connected and let the normal firmware run.
-2. When the display shows a non-zero **Heizungsdurchfluss**, photograph the
-   screen and note the exact local time to the nearest second.
-3. Repeat once while space heating is idle or off, and once during an active
-   hot-water cycle if possible.
-4. Compare the photo with the ESP32 capture at those timestamps. The
-   `Heating Flow` entity should match the display during space heating, while
-   `Hot Water Flow` should match the hot-water value during the hot-water cycle.
-5. If the values do not match, enable `raw_frame_logging` temporarily, repeat
-   the timed photos, and adjust only the provisional heating-flow offset.
+All five were tested on the bus. Both switches start the 3.5 kW heater after
+about 1.5 minutes.
+
+Every entity shows the value read back from the bus, so a change made on the
+panel also appears here. A switch turns off by itself when the heat pump ends
+the program. A change takes about 2–4 s to show up.
+
+A frame goes out directly after a panel request to one of six registers, because
+the heat pump answers those at least about 45 ms later. Unacknowledged writes are
+retried twice, and a request without a bus window is dropped after 30 s.
+
+The firmware rejects values outside the ranges above. A switch cannot turn on
+while the other program runs, or within 60 s after it was turned off. Turning off
+is always allowed. A reboot sends nothing. See
+`doc/capture-analyse-2026-11-01-schreibtest.md`.
 
 ## Long-term raw capture
 
@@ -136,7 +167,11 @@ energy counter. Temperature measurements and setpoints share one panel, while
 power, frequency, energy, runtime, fan and flow values, operating states, and
 RS485 diagnostics are grouped into separate panels. Heating and hot-water flow
 share one panel, fan power has its own percentage panel, and the remaining
-filter time is displayed as a single value. Enable the diagnostic entities that
+filter time is displayed as a single value. The refrigerant panels show high
+and low pressure with the pressure ratio, and expansion-valve position with
+superheat, target superheat and condenser temperature; the compressor panel
+also shows the target frequency, and the operating-state timeline includes the
+hot-water boost. Enable the diagnostic entities that
 are disabled by default in Home Assistant if you want the RS485 counter panel
 to contain data.
 
